@@ -95,9 +95,11 @@ class GACLRecorder:
     and actions forward in env 0, backward in env 1; it hands each to the
     reward hook, then reports the update's row to the callback."""
 
-    def __init__(self, n_steps, n_envs):
+    def __init__(self, n_steps, n_envs, episodes=None):
         self.n_steps, self.num_envs = n_steps, n_envs
         self.nominal, self.extra_rewards = [], []
+        # Per rollout, the monitor's finished episodes per copy.
+        self.episodes = list(episodes or [])
 
     # agent
     def train(self, envs, total_steps, callback, reward_hook):
@@ -122,8 +124,10 @@ class GACLRecorder:
         return features[:, 0]  # the cell: shows which step each reward goes to
 
     # vector env
-    def call(self, name, cost_fn):
-        assert name == "set_cost_fn" and cost_fn(None, BACKWARD) == 0.0
+    def call(self, name, *args):
+        if name == "pop_episodes":
+            return self.episodes.pop(0) if self.episodes else ([],) * self.num_envs
+        assert name == "set_cost_fn" and args[0](None, BACKWARD) == 0.0
 
 
 def test_run_gacl_flattens_step_major_and_returns_rewards_in_rollout_shape():
@@ -455,3 +459,19 @@ def test_run_icl_metrics_change_no_other_number():
     with_grid, _ = run_icl_stub(BouncingAgent, metric_grid=lgw_metric_grid())
     for a, b in zip(plain, with_grid):
         assert a == {k: v for k, v in b.items() if k not in ("true/cmse", "true/nad")}
+
+
+def test_run_gacl_logs_the_training_episodes_of_each_rollout():
+    expert = rollout(LapGridWorld(), always_forward, 3, seed=0)
+    safe = {"reward": 10.0, "feasible_reward": 10.0, "violated": False}
+    broke = {"reward": 6.0, "feasible_reward": 2.0, "violated": True}
+    # Rollout 0: copy 0 ends one safe episode, copy 1 one that broke the
+    # rule; rollout 1: no episode ends.
+    stub = GACLRecorder(n_steps=3, n_envs=2, episodes=[([safe], [broke]), ([], [])])
+    log = run_gacl(stub, stub, stub, featurize, expert, lambda: LapGridWorld(constrained=True),
+                   true_cost, GACLLoopSettings(total_steps=12, n_eval_episodes=1))
+    assert log[0]["train_episodes/reward"] == 8.0
+    assert log[0]["train_episodes/feasible_reward"] == 6.0
+    assert log[0]["train_episodes/violating"] == 0.5
+    assert log[0]["train_episodes/count"] == 2
+    assert np.isnan(log[1]["train_episodes/reward"]) and log[1]["train_episodes/count"] == 0

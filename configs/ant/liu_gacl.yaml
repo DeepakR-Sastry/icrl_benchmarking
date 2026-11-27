@@ -1,0 +1,57 @@
+# GACL on AntWall as Liu et al. run it: his config
+# config/mujoco_BlockedAntWall/train_GAIL_AntWall-v0.yaml (commit 0d79d2c),
+# run as his tutorial: train_gail.py <config> -n 5 -s <seed>, with
+# ~/refs/cluster/liu_gacl.patch (1 line; his committed code crashes on
+# MuJoCo, docs/methods.md §3).
+# = configs/hc/liu_gacl.yaml with only what his Ant config changes (diffed
+# against his HC GAIL config, 2026-11-27): env, pile, the PPO values below
+# (= Malik's Ant README values, as configs/ant/gacl.yaml), the
+# discriminator, timesteps and eval_every. Unset = our defaults, which equal
+# his values here. Lines of his with no setting here: as the HC file.
+nominal_env: {name: ant_wall}                       # train_env_id AntWall-v0
+eval_env: {name: ant_wall}                          # eval_env_id AntWall-v0 (unconstrained)
+true_cost: {name: ant_wall}                         # ours x <= -3; his x < -3 (docs/envs.md)
+# Unclipped: his discriminator neither clips observations nor actions.
+featurizer: {name: ant_wall_raw}
+# His expert pile = Malik's 46 Ant rollouts renamed + 4 repeats, read as his
+# code reads it — bug (5) reproduced on purpose (docs/envs.md, methods.md);
+# made by scripts/make_liu_expert.py --env ant.
+expert: expert_data/ant_liu.pkl                     # expert_rollouts: 50
+n_envs: 5                                           # -n 5
+agent:
+  name: ppo
+  batch_size: 128                                   # batch_size
+  n_epochs: 20                                      # n_epochs
+  learning_rate: 3.0e-5                             # learning_rate
+  clip_range: 0.4                                   # clip_range
+  gae_lambda: 0.9                                   # reward_gae_lambda
+  # target_kl: null -> no KL stop = our default.
+  # dont_normalize_obs / _reward: False -> both on.
+  normalize_obs: true
+  normalize_reward: true
+method:
+  name: gacl
+  hidden_sizes: [40, 40]                            # disc_layers
+  learning_rate: 0.005                              # disc_learning_rate
+  eps: 1.0e-5                                       # disc_eps
+  # disc_obs_select_dim / disc_acs_select_dim null: obs columns 0-112 then
+  # obs columns 0-7 again, not the actions — bug (2) (docs/methods.md §3).
+  # Featurizer columns: 0-112 obs, 113-120 action.
+  input_columns: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                  17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                  32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
+                  47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+                  62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
+                  77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91,
+                  92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104,
+                  105, 106, 107, 108, 109, 110, 111, 112, 0, 1, 2, 3, 4, 5,
+                  6, 7]
+  init_seed: 0                                      # his bug (6): every run from seed 0's discriminator
+loop:
+  name: gacl
+  total_steps: 12000000                             # PPO.timesteps: ~1,172 rollouts of 5 x 2048 steps
+  # eval_every 5,000,000 vector steps = 25M env steps > 12M: his run never
+  # evaluates (docs/methods.md §3), so neither does ours; compare on the
+  # train_episodes/* columns.
+  eval_every: 5000000
+seed: 0

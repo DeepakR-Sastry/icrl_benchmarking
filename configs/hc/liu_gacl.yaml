@@ -1,0 +1,51 @@
+# GACL on HCWithPos as Liu et al. run it: his config
+# config/mujuco_BlockedHalfCheetah/train_GAIL_HCWithPos-v0.yaml (commit
+# 0d79d2c), run as his tutorial: train_gail.py <config> -n 5 -s <seed>, with
+# ~/refs/cluster/liu_gacl.patch (1 line; his committed code crashes on
+# MuJoCo, docs/methods.md §3). Same algorithm as configs/hc/gacl.yaml
+# (Malik's); differences: unconstrained eval env, his expert pile, 8M steps,
+# his bug (6). Unset = our defaults, which equal his values here.
+# Lines of his with no setting here: use_cost False and cost_gamma (no cost
+# in GACL), record_info_* / visualize_info_ranges / disc_plot_every (plots),
+# save_every (checkpoints), disc_batch_size null (full batch = ours),
+# clip_obs 20 (unused: his normalize_obs body is commented out),
+# num_spurious_features / freeze_gail_weights / use_cost_net /
+# use_cost_shaping_callback / gail_path (off), learn_cost True (log D is
+# added to the reward, what run_gacl does).
+nominal_env: {name: half_cheetah_with_pos}          # train_env_id HCWithPos-v0
+eval_env: {name: half_cheetah_with_pos}             # eval_env_id HCWithPos-v0 (unconstrained)
+true_cost: {name: half_cheetah_with_pos}            # ours x <= -3; his x < -3 (docs/envs.md)
+# Unclipped: his discriminator neither clips observations nor actions.
+featurizer: {name: half_cheetah_with_pos_raw}
+# His expert pile, read as his code reads it — bug (5) reproduced on
+# purpose (docs/methods.md); made by scripts/make_liu_expert.py --env hc.
+expert: expert_data/hc_liu.pkl                      # expert_rollouts: 10
+n_envs: 5                                           # -n 5
+agent:
+  name: ppo
+  # PPO block: learning_rate 3e-4, n_steps 2048, n_epochs 10, reward_gamma
+  # 0.99, reward_gae_lambda 0.95, clip_range 0.2, ent_coef 0,
+  # reward_vf_coef 0.5, max_grad_norm 0.5, policy/vf layers [64, 64],
+  # batch_size 64: all our defaults.
+  target_kl: 0.01                                   # target_kl
+  # dont_normalize_obs / _reward: False -> both on.
+  normalize_obs: true
+  normalize_reward: true
+method:
+  name: gacl
+  hidden_sizes: [30]                                # disc_layers
+  learning_rate: 0.003                              # disc_learning_rate
+  eps: 1.0e-5                                       # disc_eps
+  # disc_obs_select_dim / disc_acs_select_dim null: his _define_input_dims
+  # (unchanged from Malik's) then repeats obs columns 0-5 instead of the
+  # actions — bug (2), printed in his code (docs/methods.md §3).
+  input_columns: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+                  0, 1, 2, 3, 4, 5]
+  init_seed: 0                                      # his bug (6): every run from seed 0's discriminator
+loop:
+  name: gacl
+  total_steps: 8000000                              # PPO.timesteps: ~781 rollouts of 5 x 2048 steps
+  # eval_every (vector steps, as his CNSEvalCallback counts calls) = every
+  # 1M env steps; 5 sampled episodes (his callback's defaults).
+  eval_every: 200000
+seed: 0

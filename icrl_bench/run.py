@@ -34,7 +34,9 @@ def build(config):
 
     expert, _ = load_pile(config.expert)
     # No cost yet: each loop sets its copies' cost before the first step.
-    envs = make_vector_env(make_nominal_env, config.n_envs, None)
+    # The true cost also goes to each copy's TrainingEpisodeMonitor (logging
+    # only; docs/decisions.md 2026-11-27).
+    envs = make_vector_env(make_nominal_env, config.n_envs, None, monitor_cost=true_cost)
     agent_cls, _ = AGENTS[config.agent.name]
 
     def make_agent():
