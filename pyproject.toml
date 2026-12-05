@@ -12,6 +12,7 @@ dependencies = [
     "numpy",
     "POT",  # ICL's NAD (ot.emd2), as Gaurav's code
     "pyyaml",
+    "scipy",  # reads Scobee's MATLAB demo export (data/scobee.py)
     "torch",
 ]
 

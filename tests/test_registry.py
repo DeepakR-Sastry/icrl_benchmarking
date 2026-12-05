@@ -1,12 +1,14 @@
 import pytest
 
-from icrl_bench.registry import (AGENTS, ENVS, LOOPS, METHODS, TRUE_COSTS, check_method_fits_loop,
+from icrl_bench.registry import (AGENTS, ENVS, LOOPS, METHODS, METRIC_GRIDS, TABULAR_MODELS,
+                                 TRUE_CONSTRAINTS, TRUE_COSTS, check_method_fits_loop,
                                  check_true_cost_fits)
 
 
 def test_every_rule_lists_only_registered_envs():
-    for name, (_, env_names) in TRUE_COSTS.items():
-        assert env_names <= set(ENVS), name
+    for registry in (TRUE_COSTS, METRIC_GRIDS, TABULAR_MODELS, TRUE_CONSTRAINTS):
+        for name, (_, env_names) in registry.items():
+            assert env_names <= set(ENVS), name
 
 
 def test_a_listed_pairing_passes():

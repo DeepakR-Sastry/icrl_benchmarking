@@ -6,7 +6,7 @@ from icrl_bench.agents.ppo_lagrangian import PPOLagrangian, PPOLagrangianSetting
 from icrl_bench.agents.ppo_lagrangian_ray import PPOLagrangianRay, PPOLagrangianRaySettings
 from icrl_bench.core.loop import (GACLLoopSettings, ICLLoopSettings, ICRLLoopSettings, run_gacl,
                                   run_icl, run_icrl)
-from icrl_bench.envs import ant_wall, half_cheetah_with_pos, lap_grid_world
+from icrl_bench.envs import ant_wall, half_cheetah_with_pos, lap_grid_world, scobee_grid_world
 from icrl_bench.featurizers import ant_wall as ant_wall_features
 from icrl_bench.featurizers import half_cheetah_with_pos as half_cheetah_with_pos_features
 from icrl_bench.featurizers import lap_grid_world as lap_grid_world_features
@@ -21,6 +21,7 @@ ENVS = {
     "lap_grid_world": lap_grid_world.LapGridWorld,
     "half_cheetah_with_pos": half_cheetah_with_pos.HalfCheetahWithPos,
     "ant_wall": ant_wall.AntWall,
+    "scobee_grid_world": scobee_grid_world.ScobeeGridWorld,
 }
 
 # name -> (true_cost(obs, action) -> float, names of the envs it applies to).
@@ -30,6 +31,7 @@ TRUE_COSTS = {
     "lap_grid_world": (lap_grid_world.true_cost, {"lap_grid_world"}),
     "half_cheetah_with_pos": (half_cheetah_with_pos.true_cost, {"half_cheetah_with_pos"}),
     "ant_wall": (ant_wall.true_cost, {"ant_wall"}),
+    "scobee_grid_world": (scobee_grid_world.true_cost, {"scobee_grid_world"}),
 }
 
 # name -> featurize(trajectory) -> array (steps, features).
@@ -52,6 +54,21 @@ FEATURIZERS = {
 METRIC_GRIDS = {
     "half_cheetah_with_pos": (half_cheetah_with_pos.metric_grid, {"half_cheetah_with_pos"}),
     "ant_wall": (ant_wall.metric_grid, {"ant_wall"}),
+}
+
+# MLCI only. The nominal MDP as tables: name -> (function returning a
+# TabularModel, set of env names it describes) (docs/decisions.md
+# 2026-12-05, MLCI design 1).
+TABULAR_MODELS = {
+    "scobee_grid_world": (scobee_grid_world.tabular_model, {"scobee_grid_world"}),
+}
+
+# MLCI grading only (never seen by the method): the true rule as a list of
+# forbidden features, cells and actions, name -> (function returning
+# {"features", "states", "actions"}, set of env names); optional config
+# block true_constraints (docs/decisions.md 2026-12-05, MLCI design 4).
+TRUE_CONSTRAINTS = {
+    "scobee_grid_world": (scobee_grid_world.true_constraints, {"scobee_grid_world"}),
 }
 
 # name -> (class, settings dataclass).
