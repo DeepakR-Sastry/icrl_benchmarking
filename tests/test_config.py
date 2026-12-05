@@ -41,7 +41,7 @@ def test_reads_the_settings_validate_icrl_lgw_uses(tmp_path):
 
 
 @pytest.mark.parametrize("changes, message", [
-    (dict(extra=1), "unknown \\['extra'\\]"),
+    (dict(extra=1), "not used by this loop \\['extra'\\]"),
     (dict(method={"name": "maximum_entropi"}), "is not one of"),
     (dict(method={"name": "maximum_entropy", "hidden_size": [20]}), "unknown setting 'hidden_size'"),
     (dict(agent={"name": "ppo_lagrangian", "seed": 1}), "set the seed once"),
@@ -133,3 +133,70 @@ def test_a_metrics_grid_on_the_wrong_env_is_refused():
     with pytest.raises(ValueError, match="does not apply"):
         parse_config(raw(method={"name": "icl"}, loop={"name": "icl"},
                          metrics_grid={"name": "half_cheetah_with_pos"}))
+
+
+def test_a_loop_needs_only_the_blocks_its_arguments_are_built_from(tmp_path, monkeypatch):
+    # A stand-in loop that takes only the expert pile: its config has no
+    # env, cost, featurizer, agent or method block (MLCI design 6).
+    from dataclasses import dataclass
+
+    from icrl_bench import registry
+    from icrl_bench.run import build
+
+    @dataclass(frozen=True)
+    class Settings:
+        seed: int = 0
+
+    def expert_only(expert, settings=None, callback=None):
+        return []
+
+    monkeypatch.setitem(registry.LOOPS, "expert_only", (expert_only, Settings, set()))
+    small = {"expert": "expert_data/lgw_forward.pkl", "loop": {"name": "expert_only"}, "seed": 3}
+    config = parse_config(small)
+    assert config.agent is None and config.method is None and config.nominal_env is None
+    save_config(config, tmp_path / "saved.yaml")
+    assert set(yaml.safe_load((tmp_path / "saved.yaml").read_text())) == {"expert", "loop", "seed"}
+    assert load_config(tmp_path / "saved.yaml") == config
+    assert set(build(config)) == {"expert"}
+
+    with pytest.raises(ValueError, match=r"not used by this loop \['agent'\]"):
+        parse_config({**small, "agent": {"name": "ppo"}})
+    with pytest.raises(ValueError, match=r"missing \['expert'\]"):
+        parse_config({"loop": {"name": "expert_only"}, "seed": 3})
+
+
+def test_every_existing_loop_still_needs_every_block():
+    with pytest.raises(ValueError, match=r"missing \['featurizer'\]"):
+        parse_config({k: v for k, v in raw().items() if k != "featurizer"})
+
+
+def test_an_mlci_config_has_no_agent_method_or_env_copies():
+    from icrl_bench.core.loop import MLCILoopSettings
+    from icrl_bench.run import build
+
+    mlci = {"nominal_env": {"name": "scobee_grid_world"},
+            "expert": "expert_data/scobee_grid_world.pkl",
+            "loop": {"name": "mlci", "d_kl_threshold": 0.1}, "seed": 0}
+    config = parse_config(mlci)
+    assert config.loop == Named("mlci", MLCILoopSettings(d_kl_threshold=0.1, seed=0))
+    boxes = build(config)
+    assert {"model", "expert"} <= set(boxes) and boxes["model"].transitions.shape == (81, 9, 81)
+    with pytest.raises(ValueError, match="not used by this loop"):
+        parse_config({**mlci, "method": {"name": "maximum_entropy"}})
+    with pytest.raises(ValueError, match="0 tabular models"):
+        parse_config({**mlci, "nominal_env": {"name": "lap_grid_world"}})
+
+
+def test_true_constraints_block_is_read_saved_and_checked(tmp_path):
+    mlci = {"nominal_env": {"name": "scobee_grid_world"},
+            "expert": "expert_data/scobee_grid_world.pkl",
+            "loop": {"name": "mlci"}, "true_constraints": {"name": "scobee_grid_world"},
+            "seed": 0}
+    config = parse_config(mlci)
+    assert config.true_constraints == Named("scobee_grid_world", {})
+    save_config(config, tmp_path / "saved.yaml")
+    assert load_config(tmp_path / "saved.yaml") == config
+    with pytest.raises(ValueError, match="takes no arguments"):
+        parse_config({**mlci, "true_constraints": {"name": "scobee_grid_world", "x": 1}})
+    with pytest.raises(ValueError, match="does not grade"):
+        parse_config(raw(true_constraints={"name": "scobee_grid_world"}))

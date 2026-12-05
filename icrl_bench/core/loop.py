@@ -9,6 +9,7 @@ from icrl_bench.core.rollout import rollout
 from icrl_bench.core.types import Step, Trajectory
 from icrl_bench.eval.icl_metrics import accrual, cmse, nad
 from icrl_bench.eval.stage2 import feasible_reward_stats, reward_stats, true_cost_rate
+from icrl_bench.methods import mlci
 
 
 @dataclass
@@ -279,3 +280,75 @@ def run_icl(make_agent, envs, method, featurize, expert, make_nominal_env, make_
         if callback is not None:
             callback(log[-1])
     return log
+
+
+@dataclass
+class MLCILoopSettings:
+    horizon: int = 25            # his T
+    d_kl_threshold: float = 0.1  # stop when |KL change| < this (paper: 0.1)
+    max_constraints: int = 100   # his RunConstraintInferenceFunction.m
+    seed: int = 0                # every settings block gets the seed; MLCI is deterministic
+
+
+def run_mlci(model, expert, settings=None, callback=None, true_constraints=None):
+    """MLCI's Algorithm 2 = his `RunConstraintInferenceFunction.m` L36-118
+    (`docs/methods.md` §6, `decisions.md` 2026-12-05 MLCI designs 3, 6).
+    Greedy: add the candidate removing the most probability mass, recompute,
+    stop when the KL changes by less than d_kl_threshold and undo that last
+    pick. One row per iteration (row 0 = nominal model, no pick). Returns
+    his two outputs: {"constraints": kept picks (augmented indices),
+    "kl_history": KL of row 0 .. the final model}.
+    His bug (10) (a stop at iteration 1 returns the undone pick) is not
+    reproduced: it never fires on his grid (`methods.md` §6).
+    `true_constraints` (the env's list in env terms; grading only, never
+    used to pick) adds `true/false_positive_rate` of the kept set to every
+    row (MLCI design 4)."""
+    s = settings or MLCILoopSettings()
+    paths = mlci.demo_paths(model, expert)
+    candidates = mlci.candidates(model, paths)   # once, on the nominal model
+    n_features, n_states = model.features.shape[2], model.features.shape[0]
+
+    def passes(m):
+        Z, policy = mlci.backward_pass(m, s.horizon)
+        return mlci.forward_pass(m, policy)[:, -1], mlci.kl_divergence(m, Z, paths)
+
+    true_indices = (None if true_constraints is None
+                    else mlci.augmented_indices(model, true_constraints))
+
+    def emit(row):
+        if true_indices is not None:
+            row["true/false_positive_rate"] = mlci.false_positive_rate(picks, true_indices)
+        if callback is not None:
+            callback(row)
+
+    current = model
+    shares, kl = passes(current)
+    picks, kl_history = [], [kl]
+    emit(dict(iteration=0, pick=None, kind=None, number=None, mass=float("nan"),
+              kl=kl, kl_decrease=float("nan"), undone=False, n_constraints=0))
+    for iteration in range(1, s.max_constraints + 1):
+        best = int(np.argmax(shares[candidates]))  # first on ties, as MATLAB max
+        mass = float(shares[candidates[best]])
+        if mass == 0:                              # nothing left to remove
+            break
+        pick = int(candidates[best])
+        current = mlci.apply_constraints(current, [pick])
+        shares, new_kl = passes(current)
+        undone = abs(kl - new_kl) < s.d_kl_threshold
+        if pick < n_features:
+            kind, number = "feature", pick
+        elif pick < n_features + n_states:
+            kind, number = "state", pick - n_features
+        else:
+            kind, number = "action", pick - n_features - n_states
+        picks.append(pick)
+        if undone:
+            picks.pop()
+        emit(dict(iteration=iteration, pick=pick, kind=kind, number=number, mass=mass,
+                  kl=new_kl, kl_decrease=kl - new_kl, undone=undone,
+                  n_constraints=len(picks)))
+        if undone:
+            break
+        kl = new_kl
+        kl_history.append(kl)
+    return {"constraints": picks, "kl_history": kl_history}

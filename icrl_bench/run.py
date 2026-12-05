@@ -9,60 +9,80 @@ from pathlib import Path
 from icrl_bench.config import save_config
 from icrl_bench.core.vector_env import make_vector_env
 from icrl_bench.data.piles import load_pile
-from icrl_bench.registry import AGENTS, ENVS, FEATURIZERS, LOOPS, METHODS, METRIC_GRIDS, TRUE_COSTS
+from icrl_bench.registry import (AGENTS, ENVS, FEATURIZERS, LOOPS, METHODS, METRIC_GRIDS,
+                                 TRUE_CONSTRAINTS, TRUE_COSTS,
+                                 tabular_model_for)
 
 
 def build(config):
-    """Config -> every box a loop may need, by its argument name (each loop
-    takes the ones it uses). The agent comes as `agent` or as the factory
-    `make_agent`, whichever the config's loop takes.
+    """Config -> every box the config's loop takes, by its argument name.
+    A box is built only if the config has its blocks (config.py requires
+    exactly the blocks the loop uses; docs/decisions.md 2026-12-05, MLCI
+    design 6). The agent comes as `agent` or as the factory `make_agent`,
+    whichever the loop takes.
 
     Builds in the order scripts/validate_icrl_lgw.py does (expert, envs,
     agent, method): each constructor reseeds torch, so the order changes
     the numbers. The expert path is relative to the working directory."""
-    def make_nominal_env():
-        return ENVS[config.nominal_env.name](**config.nominal_env.args)
-
-    def make_eval_env():
-        return ENVS[config.eval_env.name](**config.eval_env.args)
-
-    # A rule's config arguments are fixed ahead of time, as Malik's
-    # partial(wall_behind, -3).
-    true_cost_fn, _ = TRUE_COSTS[config.true_cost.name]
-    true_cost = partial(true_cost_fn, **config.true_cost.args)
-    featurize = FEATURIZERS[config.featurizer.name]
-
-    expert, _ = load_pile(config.expert)
-    # No cost yet: each loop sets its copies' cost before the first step.
-    # The true cost also goes to each copy's TrainingEpisodeMonitor (logging
-    # only; docs/decisions.md 2026-11-27).
-    envs = make_vector_env(make_nominal_env, config.n_envs, None, monitor_cost=true_cost)
-    agent_cls, _ = AGENTS[config.agent.name]
-
-    def make_agent():
-        return agent_cls(envs.single_observation_space, envs.single_action_space, config.agent.args)
-
-    # A loop takes either one agent (run_icrl, run_gacl), built here at its
-    # place in the order, or the factory (run_icl: a fresh agent each round),
-    # and then no agent is built: an unused one would still reseed
-    # (docs/decisions.md 2026-11-08).
     loop_fn, _, _ = LOOPS[config.loop.name]
-    if "agent" in inspect.signature(loop_fn).parameters:
-        agent_box = {"agent": make_agent()}
-    else:
-        agent_box = {"make_agent": make_agent}
-    method_cls, _ = METHODS[config.method.name]
-    n_features = featurize(expert[0]).shape[1]
-    method = method_cls(n_features, config.method.args)
+    takes = inspect.signature(loop_fn).parameters
+    boxes = {}
 
-    boxes = dict(**agent_box, envs=envs, method=method, featurize=featurize, expert=expert,
-                 make_nominal_env=make_nominal_env, make_eval_env=make_eval_env,
-                 true_cost=true_cost)
+    if config.nominal_env is not None:
+        def make_nominal_env():
+            return ENVS[config.nominal_env.name](**config.nominal_env.args)
+        boxes["make_nominal_env"] = make_nominal_env
+        if "model" in takes:  # MLCI: the env's known model as tables
+            boxes["model"] = tabular_model_for(config.nominal_env.name)()
+    if config.eval_env is not None:
+        def make_eval_env():
+            return ENVS[config.eval_env.name](**config.eval_env.args)
+        boxes["make_eval_env"] = make_eval_env
+    if config.true_cost is not None:
+        # A rule's config arguments are fixed ahead of time, as Malik's
+        # partial(wall_behind, -3).
+        true_cost_fn, _ = TRUE_COSTS[config.true_cost.name]
+        boxes["true_cost"] = partial(true_cost_fn, **config.true_cost.args)
+    if config.featurizer is not None:
+        boxes["featurize"] = FEATURIZERS[config.featurizer.name]
+
+    if config.expert is not None:
+        boxes["expert"], _ = load_pile(config.expert)
+    if config.n_envs is not None:
+        # No cost yet: each loop sets its copies' cost before the first step.
+        # The true cost also goes to each copy's TrainingEpisodeMonitor (logging
+        # only; docs/decisions.md 2026-11-27).
+        boxes["envs"] = make_vector_env(boxes["make_nominal_env"], config.n_envs, None,
+                                        monitor_cost=boxes["true_cost"])
+    if config.agent is not None:
+        agent_cls, _ = AGENTS[config.agent.name]
+        envs = boxes["envs"]
+
+        def make_agent():
+            return agent_cls(envs.single_observation_space, envs.single_action_space,
+                             config.agent.args)
+
+        # A loop takes either one agent (run_icrl, run_gacl), built here at its
+        # place in the order, or the factory (run_icl: a fresh agent each round),
+        # and then no agent is built: an unused one would still reseed
+        # (docs/decisions.md 2026-11-08).
+        if "agent" in takes:
+            boxes["agent"] = make_agent()
+        else:
+            boxes["make_agent"] = make_agent
+    if config.method is not None:
+        method_cls, _ = METHODS[config.method.name]
+        n_features = boxes["featurize"](boxes["expert"][0]).shape[1]
+        boxes["method"] = method_cls(n_features, config.method.args)
     # ICL's metric grid, only if the config names one (config.py allows it
     # only for loops that take metric_grid). Builds no network, so it
     # doesn't touch the random streams.
     if config.metrics_grid is not None:
         boxes["metric_grid"] = METRIC_GRIDS[config.metrics_grid.name][0]()
+    # MLCI's true list, grading only (config.py allows it only for loops
+    # that take true_constraints).
+    if config.true_constraints is not None:
+        boxes["true_constraints"] = TRUE_CONSTRAINTS[config.true_constraints.name][0]()
     return boxes
 
 

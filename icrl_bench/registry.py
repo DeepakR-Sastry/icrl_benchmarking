@@ -4,8 +4,8 @@
 from icrl_bench.agents.ppo import PPO, PPOSettings
 from icrl_bench.agents.ppo_lagrangian import PPOLagrangian, PPOLagrangianSettings
 from icrl_bench.agents.ppo_lagrangian_ray import PPOLagrangianRay, PPOLagrangianRaySettings
-from icrl_bench.core.loop import (GACLLoopSettings, ICLLoopSettings, ICRLLoopSettings, run_gacl,
-                                  run_icl, run_icrl)
+from icrl_bench.core.loop import (GACLLoopSettings, ICLLoopSettings, ICRLLoopSettings,
+                                  MLCILoopSettings, run_gacl, run_icl, run_icrl, run_mlci)
 from icrl_bench.envs import ant_wall, half_cheetah_with_pos, lap_grid_world, scobee_grid_world
 from icrl_bench.featurizers import ant_wall as ant_wall_features
 from icrl_bench.featurizers import half_cheetah_with_pos as half_cheetah_with_pos_features
@@ -95,7 +95,18 @@ LOOPS = {
     "icrl": (run_icrl, ICRLLoopSettings, {"maximum_entropy", "binary_classifier", "vicrl"}),
     "gacl": (run_gacl, GACLLoopSettings, {"gacl"}),
     "icl": (run_icl, ICLLoopSettings, {"icl"}),
+    "mlci": (run_mlci, MLCILoopSettings, set()),  # MLCI is its loop: no method block
 }
+
+
+def tabular_model_for(env_name):
+    """The TABULAR_MODELS entry's function for this env; raises if there is
+    none or more than one (MLCI needs exactly one known model)."""
+    found = [make for make, env_names in TABULAR_MODELS.values() if env_name in env_names]
+    if len(found) != 1:
+        raise ValueError(f"env {env_name!r} has {len(found)} tabular models in "
+                         f"TABULAR_MODELS; MLCI needs exactly 1")
+    return found[0]
 
 
 def check_metric_grid_fits(grid_name, env_name):
@@ -105,6 +116,15 @@ def check_metric_grid_fits(grid_name, env_name):
     if env_name not in env_names:
         raise ValueError(f"metrics_grid {grid_name!r} does not apply to env {env_name!r} "
                          f"(it applies to: {sorted(env_names)})")
+
+
+def check_true_constraints_fit(list_name, env_name):
+    """Raise if the true constraint list is not listed for this env: its
+    cell and action numbers mean something else in another env."""
+    _, env_names = TRUE_CONSTRAINTS[list_name]
+    if env_name not in env_names:
+        raise ValueError(f"true_constraints {list_name!r} do not apply to env {env_name!r} "
+                         f"(they apply to: {sorted(env_names)})")
 
 
 def check_true_cost_fits(true_cost_name, env_name):

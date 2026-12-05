@@ -1,0 +1,13 @@
+# MLCI (Scobee & Sastry, ICLR 2020) on his grid world, Fig. 3:
+# his RunConstraintInference.m (docs/methods.md §6).
+# Demos: his seed-100 set (100 demos), made by scripts/make_scobee_expert.py.
+# No agent, featurizer, method or env copies (decisions.md 2026-12-05, MLCI design 6).
+nominal_env: {name: scobee_grid_world}       # -> its TabularModel (TABULAR_MODELS)
+expert: expert_data/scobee_grid_world.pkl
+loop:
+  name: mlci
+  horizon: 25            # his T
+  d_kl_threshold: 0.1
+  max_constraints: 20    # his script (his Fig. 4 function: 100); stops at 7 either way
+true_constraints: {name: scobee_grid_world}  # grading only
+seed: 0                  # unused: MLCI is deterministic given the demos

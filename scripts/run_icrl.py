@@ -63,6 +63,7 @@ WANDB = {
     "icrl": (MALIK_ICRL_NAMES, "round"),
     "gacl": (MALIK_GAIL_NAMES, "timesteps"),
     "icl": ({}, "round"),
+    "mlci": ({}, "iteration"),  # his code logs to no service; our names
 }
 
 
@@ -99,7 +100,9 @@ def main():
         # part after "__" (theirs come from scripts/upload_*_logs.py); the
         # folder keeps hc/icl_ray and ant/icl_ray apart.
         group = args.wandb_group or f"ours__{path.parent.name}_{path.stem}"
-        fields = {"code": "ours", "config_file": str(path), "method": config.method.name,
+        # MLCI has no method block: its loop is the method.
+        method = config.method.name if config.method is not None else config.loop.name
+        fields = {"code": "ours", "config_file": str(path), "method": method,
                   "git_commit": git_commit()}
         wandb_run = wandb.init(project=args.wandb_project, group=group,
                                name=f"{group}__seed{config.seed}",
@@ -108,14 +111,20 @@ def main():
         names, step_column = WANDB[config.loop.name]
 
         def callback(row):
-            # NaN = not measured this row (GACL rollouts without an
-            # evaluation); his code logs nothing there, so neither do we.
-            values = {names.get(k, k): v for k, v in row.items() if not math.isnan(v)}
+            # NaN or None = not measured this row (GACL rollouts without an
+            # evaluation; MLCI's row 0 has no pick); his code logs nothing
+            # there, so neither do we. MLCI rows also hold text (kind).
+            values = {names.get(k, k): v for k, v in row.items()
+                      if v is not None and not (isinstance(v, float) and math.isnan(v))}
             wandb_run.log(values, step=int(row[step_column]))
 
     log = run(config, Path("runs") / name, callback)
     if wandb_run is not None:
         wandb_run.finish()
+    if config.loop.name == "mlci":  # returns its result, not rows
+        print(f"runs/{name}: {len(log['constraints'])} constraints kept "
+              f"{log['constraints']}, final KL {log['kl_history'][-1]:.4f}")
+        return
     last = log[-1]
     # Last evaluated row (GACL's last row has no evaluation).
     evaluated = [row for row in log if not math.isnan(row["true/reward"])]

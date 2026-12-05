@@ -8,12 +8,29 @@ import inspect
 
 import yaml
 
-from icrl_bench.registry import (AGENTS, ENVS, FEATURIZERS, LOOPS, METHODS, METRIC_GRIDS, TRUE_COSTS,
-                                 check_method_fits_loop, check_metric_grid_fits, check_true_cost_fits)
+from icrl_bench.registry import (AGENTS, ENVS, FEATURIZERS, LOOPS, METHODS, METRIC_GRIDS,
+                                 TRUE_CONSTRAINTS, TRUE_COSTS,
+                                 check_method_fits_loop, check_metric_grid_fits,
+                                 check_true_constraints_fit, check_true_cost_fits,
+                                 tabular_model_for)
 
-KEYS = {"nominal_env", "eval_env", "true_cost", "featurizer", "expert", "n_envs",
-        "agent", "method", "loop", "seed"}
-OPTIONAL_KEYS = {"metrics_grid"}  # ICL's CMSE / NAD grid (docs/decisions.md 2026-11-08)
+ALWAYS_KEYS = {"loop", "seed"}
+# Block -> the loop arguments built from it. A block is required iff the
+# config's loop takes one of them, refused otherwise (docs/decisions.md
+# 2026-12-05, MLCI design 6). Every loop before MLCI takes them all.
+BLOCK_FEEDS = {
+    "nominal_env": {"envs", "make_nominal_env", "model"},  # model: TABULAR_MODELS (MLCI)
+    "eval_env": {"make_eval_env"},
+    "true_cost": {"true_cost", "envs"},       # envs: the training-episode monitor
+    "featurizer": {"featurize", "method"},    # method: n_features
+    "expert": {"expert", "method"},           # method: n_features from expert[0]
+    "n_envs": {"envs"},
+    "agent": {"agent", "make_agent"},
+    "method": {"method"},
+}
+# metrics_grid: ICL's CMSE / NAD grid (docs/decisions.md 2026-11-08);
+# true_constraints: MLCI's grading list (2026-12-05, MLCI design 4).
+OPTIONAL_KEYS = {"metrics_grid", "true_constraints"}
 
 
 @dataclass(frozen=True)
@@ -26,17 +43,19 @@ class Named:
 
 @dataclass(frozen=True)
 class Config:
-    nominal_env: Named
-    eval_env: Named
-    true_cost: Named
-    featurizer: Named
-    expert: str  # path of the expert pile file
-    n_envs: int
-    agent: Named
-    method: Named
-    loop: Named  # name defaults to "icrl" (docs/decisions.md, 2026-11-01)
-    seed: int
+    """Built only by parse_config. A block the loop doesn't use is None."""
+    nominal_env: Named | None = None
+    eval_env: Named | None = None
+    true_cost: Named | None = None
+    featurizer: Named | None = None
+    expert: str | None = None  # path of the expert pile file
+    n_envs: int | None = None
+    agent: Named | None = None
+    method: Named | None = None
+    loop: Named | None = None  # name defaults to "icrl" (docs/decisions.md, 2026-11-01)
+    seed: int | None = None
     metrics_grid: Named | None = None  # only loops taking metric_grid (run_icl)
+    true_constraints: Named | None = None  # only loops taking true_constraints (run_mlci)
 
 
 def load_config(path, seed=None):
@@ -51,37 +70,63 @@ def load_config(path, seed=None):
 
 def parse_config(raw):
     """raw: the dict read from YAML. Raises ValueError on any mistake."""
-    missing, unknown = KEYS - set(raw), set(raw) - KEYS - OPTIONAL_KEYS
-    if missing or unknown:
-        raise ValueError(f"config keys: missing {sorted(missing)}, unknown {sorted(unknown)}")
+    missing = ALWAYS_KEYS - set(raw)
+    if missing:
+        raise ValueError(f"config keys: missing {sorted(missing)}")
     seed = raw["seed"]
+    loop = _named({"name": "icrl", **raw["loop"]}, LOOPS, "loop", seed)
+    takes = set(inspect.signature(LOOPS[loop.name][0]).parameters)
+    needed = {block for block, feeds in BLOCK_FEEDS.items() if feeds & takes}
+    known = ALWAYS_KEYS | needed | OPTIONAL_KEYS
+    missing, unknown = needed - set(raw), set(raw) - known
+    if missing or unknown:
+        raise ValueError(f"config keys for loop {loop.name!r}: missing {sorted(missing)}, "
+                         f"unknown or not used by this loop {sorted(unknown)}")
+
+    def block(key, registry, settings=False):
+        if key not in raw:
+            return None
+        return _named(raw[key], registry, key, seed if settings else None)
+
     config = Config(
-        nominal_env=_named(raw["nominal_env"], ENVS, "nominal_env"),
-        eval_env=_named(raw["eval_env"], ENVS, "eval_env"),
-        true_cost=_named(raw["true_cost"], TRUE_COSTS, "true_cost"),
-        featurizer=_named(raw["featurizer"], FEATURIZERS, "featurizer"),
-        expert=raw["expert"],
-        n_envs=raw["n_envs"],
-        agent=_named(raw["agent"], AGENTS, "agent", seed),
-        method=_named(raw["method"], METHODS, "method", seed),
-        loop=_named({"name": "icrl", **raw["loop"]}, LOOPS, "loop", seed),
+        nominal_env=block("nominal_env", ENVS),
+        eval_env=block("eval_env", ENVS),
+        true_cost=block("true_cost", TRUE_COSTS),
+        featurizer=block("featurizer", FEATURIZERS),
+        expert=raw.get("expert"),
+        n_envs=raw.get("n_envs"),
+        agent=block("agent", AGENTS, settings=True),
+        method=block("method", METHODS, settings=True),
+        loop=loop,
         seed=seed,
-        metrics_grid=(_named(raw["metrics_grid"], METRIC_GRIDS, "metrics_grid")
-                      if "metrics_grid" in raw else None),
+        metrics_grid=block("metrics_grid", METRIC_GRIDS),
+        true_constraints=block("true_constraints", TRUE_CONSTRAINTS),
     )
-    if config.featurizer.args:
+    envs = [env for env in (config.nominal_env, config.eval_env) if env is not None]
+    if config.featurizer is not None and config.featurizer.args:
         raise ValueError("featurizer: plain-function featurizers take no arguments")
-    for env in (config.nominal_env, config.eval_env):
-        check_true_cost_fits(config.true_cost.name, env.name)
-    check_method_fits_loop(config.loop.name, config.method.name)
+    if config.true_cost is not None:
+        for env in envs:
+            check_true_cost_fits(config.true_cost.name, env.name)
+    if config.method is not None:
+        check_method_fits_loop(config.loop.name, config.method.name)
+    if "model" in takes:
+        tabular_model_for(config.nominal_env.name)  # refuse an env with no known model
     if config.metrics_grid is not None:
         if config.metrics_grid.args:
             raise ValueError("metrics_grid: a grid takes no arguments")
-        loop_fn = LOOPS[config.loop.name][0]
-        if "metric_grid" not in inspect.signature(loop_fn).parameters:
+        if "metric_grid" not in takes:
             raise ValueError(f"metrics_grid: loop {config.loop.name!r} does not log ICL metrics")
-        for env in (config.nominal_env, config.eval_env):
+        for env in envs:
             check_metric_grid_fits(config.metrics_grid.name, env.name)
+    if config.true_constraints is not None:
+        if config.true_constraints.args:
+            raise ValueError("true_constraints: a list takes no arguments")
+        if "true_constraints" not in takes:
+            raise ValueError(f"true_constraints: loop {config.loop.name!r} does not grade "
+                             f"against a constraint list")
+        for env in envs:
+            check_true_constraints_fit(config.true_constraints.name, env.name)
     return config
 
 
@@ -93,13 +138,15 @@ def save_config(config, path):
         values.pop("seed", None)  # written once, at the top
         return {k: list(v) if isinstance(v, tuple) else v for k, v in values.items()}
 
-    raw = {f.name: getattr(config, f.name) for f in fields(config)}  # Config's order
+    # Config's order; blocks the loop doesn't use (None) are absent, not null.
+    raw = {f.name: getattr(config, f.name) for f in fields(config)
+           if getattr(config, f.name) is not None}
     for key in ("nominal_env", "eval_env", "true_cost", "featurizer", "agent", "method", "loop"):
-        raw[key] = {"name": raw[key].name, **block(raw[key].args)}
-    if raw["metrics_grid"] is None:
-        del raw["metrics_grid"]  # optional: absent, not null
-    else:
-        raw["metrics_grid"] = {"name": raw["metrics_grid"].name}
+        if key in raw:
+            raw[key] = {"name": raw[key].name, **block(raw[key].args)}
+    for key in ("metrics_grid", "true_constraints"):  # name only, no arguments
+        if key in raw:
+            raw[key] = {"name": raw[key].name}
     with open(path, "w") as f:
         yaml.safe_dump(raw, f, sort_keys=False)
 
