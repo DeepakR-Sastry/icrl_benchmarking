@@ -1,0 +1,56 @@
+# MCE-ICRL on HCWithPos: Baert's README line
+#   python run.py mce_icrl --config_file mce_icrl/config/cheetah.json
+#     --ent_beta 0.0001
+# (commit 4ab36b7), his config line by line; every quirk of his code on
+# (docs/methods.md §7, docs/decisions.md 2026-12-06 design 4). Unset = his
+# values equal our defaults. Written from configs/baert_gw/mce_icrl_s00.yaml
+# + the 24 keys where his cheetah.json differs from gridworld_stoch.json;
+# irrelevant here: deterministic_dynamics (gridworld only), cn_target_kl_*
+# (stored, never used), dont_normalize_cost (VecNormalizeAndAddCost never
+# normalises the cost), project. Paper: Table 1, HC 4085 ± 565.
+nominal_env: {name: half_cheetah_with_pos}                  # train_env_id HalfCheetahWithPos-v0
+eval_env: {name: half_cheetah_with_pos, constrained: true}  # eval_env_id HalfCheetahWithPosTest-v0
+true_cost: {name: half_cheetah_with_pos}            # his HalfCheetahWithPosTest_true_cost: x <= -3
+forbidden_state: {name: half_cheetah_with_pos}      # his nominal_violations: x < -3
+featurizer: {name: half_cheetah_with_pos}           # his prepare_data: obs + action (compare_baert_mce.py)
+expert: expert_data/hc_baert.pkl                    # expert_rollouts 10; his pairing (H); bug (11) kept
+n_envs: 5                                           # num_threads 5
+agent:
+  name: ppo                                         # his PPO(maximize_entropy=True)
+  learning_rate: 3.0e-5                             # learning_rate (constant)
+  n_steps: 2048
+  batch_size: 128
+  n_epochs: 20
+  gae_lambda: 0.9                                   # reward_gae_lambda
+  clip_range: 0.4
+  target_kl: 0.02
+  normalize_obs: true                               # dont_normalize_obs false
+  normalize_reward: false                           # (E): VecNormalizeAndAddCost never normalises
+  subtract_cost: true                               # VecNormalizeAndAddCost: reward - cost
+  entropy_reward_beta: 1.0e-4                       # --ent_beta 0.0001
+method:
+  name: mce_icrl
+  feature_dims: 64                                  # cn_feature_dims (his CLI default)
+  hidden_sizes: [40]                                # cn_layers
+  theta_init: 0.1                                   # cn_theta_initial_value
+  lambda_floor_bug: true                            # (C)
+  init_weights: expert_data/hc_baert_cn_init.npz    # bug (12)
+  batch_size: 64                                    # cn_batch_size
+  pretrain_epochs: 200                              # cn_phi_warmup_iters
+  pretrain_lr: 0.001                                # cn_lr_phi_rec
+  pretrain_lr_decay: 0.9                            # anneal_cn_lr_phi_rec_by_factor
+  pretrain_decay_horizon: 30                        # (G): = n_iters
+  backward_iters: 1
+  theta_lr: 0.0001                                  # cn_lr_theta
+  encoder_lr: 0.0003                                # cn_lr_phi_fm
+  encoder_lr_decay: 0.9                             # anneal_cn_lr_phi_fm_by_factor
+  truncate_to_shorter_pile: true                    # (B)
+loop:
+  name: mce_icrl
+  n_rounds: 30                                      # n_iters
+  steps_per_round: 200000                           # forward_timesteps
+  warmup_steps: 200000                              # warmup_timesteps
+  n_eval_episodes: 10                               # evaluate_policy(n_eval_episodes=10)
+  baert_pairing: true                               # (H)
+  warmup_fresh_statistics: true                     # (P)
+seed: 0
