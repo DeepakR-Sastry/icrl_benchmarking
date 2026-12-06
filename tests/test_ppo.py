@@ -350,3 +350,69 @@ def test_policy_rescales_the_raw_observation():
         x = torch.as_tensor(agent.normalizer.normalize_obs(np.array([100.0], np.float32))).unsqueeze(0)
         by_hand.append(int(agent.net.distribution(x).sample()[0]))
     assert with_stats == by_hand
+
+
+def test_subtract_cost_and_entropy_reward_follow_baerts_formula():
+    # Same seeds, settings off then on: same actions, so step by step
+    # reward_on = reward_off - cost(s_t, a_t) - beta * log pi(a_t | s_t).
+    # 450 steps cross the 200-step time limit (cost then in final_info).
+    from icrl_bench.core.vector_env import make_vector_env
+    from icrl_bench.envs.baert_grid_world import BaertGridWorld
+
+    def cost(obs, action):
+        return 10.0 + float(np.argmax(obs)) + 0.5 * int(action)
+
+    beta = 0.3
+    rollouts = []
+    for flags in [(False, 0.0), (True, beta)]:
+        envs = make_vector_env(lambda: BaertGridWorld(stoch_rate=0.0), 2, cost)
+        obs, _ = envs.reset(seed=3)
+        torch.manual_seed(0)
+        net = ActorCritic(envs.single_observation_space, envs.single_action_space)
+        rollout, _, _ = collect_rollout(net, off(envs), envs, obs, np.zeros(2, np.float32),
+                                        450, 0.99, 0.95, *flags)
+        rollouts.append(rollout)
+    plain, baert = rollouts
+    assert np.array_equal(plain["actions"], baert["actions"])
+    assert plain["episode_starts"].sum() >= 2          # episodes ended inside the rollout
+    costs = np.array([[cost(o, a) for o, a in zip(obs_t, act_t)]
+                      for obs_t, act_t in zip(baert["observations"], baert["actions"])])
+    expected = plain["rewards"] - costs - beta * baert["log_probs"]
+    assert np.allclose(baert["rewards"], expected, atol=1e-5)
+
+
+def test_reset_networks_rebuilds_as_new_and_keeps_the_normaliser():
+    # Baert's fresh agent after the warmup: same seed's initial weights,
+    # same observation statistics (MCE-ICRL design 2b).
+    from icrl_bench.core.vector_env import make_vector_env
+    from icrl_bench.envs.baert_grid_world import BaertGridWorld
+
+    def zero(obs, action):
+        return 0.0
+
+    settings = PPOSettings(n_steps=64, batch_size=32, n_epochs=2, normalize_obs=True, seed=5)
+    envs = make_vector_env(lambda: BaertGridWorld(), 2, zero)
+    agent = PPO(envs.single_observation_space, envs.single_action_space, settings)
+    agent.train(envs, 256)
+    mean, count = agent.normalizer.obs_rms.mean.copy(), agent.normalizer.obs_rms.count
+    trained = [p.detach().clone() for p in agent.net.parameters()]
+    agent.reset_networks()
+    new = PPO(envs.single_observation_space, envs.single_action_space, settings)
+    for after, fresh, before in zip(agent.net.parameters(), new.net.parameters(), trained):
+        assert torch.equal(after, fresh)
+    assert any(not torch.equal(a, b) for a, b in zip(trained, new.net.parameters()))
+    assert agent.optimizer.state_dict()["state"] == {}
+    assert np.array_equal(agent.normalizer.obs_rms.mean, mean) and agent.normalizer.obs_rms.count == count
+
+
+def test_fresh_statistics_normalise_with_mean_0_var_1():
+    # Baert's quirk (P): an unsynced normaliser = mean 0, var 1, clip 10.
+    normalizer = Normalizer((3,), True, False, 0.99)
+    normalizer.obs_rms.update(np.array([[1.0, 2.0, 3.0], [3.0, 6.0, 9.0]]))
+    obs = np.array([0.5, -4.0, 25.0])
+    assert np.allclose(normalizer.normalize_obs(obs, fresh=True),
+                       np.clip(obs / np.sqrt(1 + 1e-8), -10, 10))
+    assert normalizer.normalize_obs(obs, fresh=True)[2] == 10.0
+    assert not np.allclose(normalizer.normalize_obs(obs), normalizer.normalize_obs(obs, fresh=True))
+    off = Normalizer((3,), False, False, 0.99)
+    assert np.array_equal(off.normalize_obs(obs, fresh=True), obs)

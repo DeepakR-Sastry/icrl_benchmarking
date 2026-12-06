@@ -475,3 +475,113 @@ def test_run_gacl_logs_the_training_episodes_of_each_rollout():
     assert log[0]["train_episodes/violating"] == 0.5
     assert log[0]["train_episodes/count"] == 2
     assert np.isnan(log[1]["train_episodes/reward"]) and log[1]["train_episodes/count"] == 0
+
+
+# ---------------------------------------------------------------- run_mce_icrl
+from icrl_bench.core.loop import MCEICRLLoopSettings, run_mce_icrl  # noqa: E402
+from icrl_bench.envs import baert_grid_world as bgw  # noqa: E402
+from icrl_bench.featurizers.baert_grid_world import featurize as bgw_featurize  # noqa: E402
+
+RIGHT = 0
+
+
+def cells(features):
+    """Cell of each row of a baert_grid_world feature array."""
+    return [int(np.argmax(row[:bgw.N_STATES])) for row in features]
+
+
+class MCERecorder:
+    """Stand-in agent, method and vector env for run_mce_icrl: records the
+    calls in order, the cost function in force at each training call, the
+    policy's fresh_statistics flag and the data the method gets."""
+
+    def __init__(self):
+        self.events, self.cost_fn = [], None
+        self.costs_seen_by_train, self.fresh_flags = [], []
+        self.pretrain_data, self.update_nominal = None, []
+
+    def train(self, envs, total_steps):
+        self.events.append(f"train {total_steps}")
+        self.costs_seen_by_train.append(self.cost_fn(bgw.one_hot(3), RIGHT))
+        return [{"steps": total_steps, "ep_rew_mean": -8.0}]
+
+    def policy(self, obs, fresh_statistics=False):
+        self.fresh_flags.append(fresh_statistics)
+        return RIGHT
+
+    def reset_networks(self):
+        self.events.append("reset networks")
+
+    def pretrain(self, trajectories):
+        self.events.append("pretrain")
+        self.pretrain_data = trajectories
+        return {"pretrain/first_epoch_loss": 2.0, "pretrain/last_epoch_loss": 1.0}
+
+    def update(self, expert, nominal):
+        self.events.append("update")
+        self.update_nominal.append(nominal)
+        return {"backward/cn_loss": -1.0}
+
+    def cost(self, features):
+        return np.full(len(features), 5.0)
+
+    def call(self, name, cost_fn):
+        assert name == "set_cost_fn"
+        self.events.append("set cost")
+        self.cost_fn = cost_fn
+
+
+def run_mce_stub(**settings):
+    expert = rollout(bgw.BaertGridWorld(stoch_rate=0.0), lambda obs: RIGHT, 3, seed=0)
+    stub = MCERecorder()
+    defaults = dict(n_rounds=2, steps_per_round=100, warmup_steps=50, n_eval_episodes=2)
+    log = run_mce_icrl(stub, stub, stub, bgw_featurize, expert,
+                       lambda: bgw.BaertGridWorld(stoch_rate=0.0),
+                       lambda: bgw.BaertGridWorld(constrained=True, stoch_rate=0.0),
+                       bgw.true_cost, MCEICRLLoopSettings(**{**defaults, **settings}),
+                       forbidden_state=bgw.forbidden_state)
+    return stub, expert, log
+
+
+def test_run_mce_icrl_follows_baerts_order_and_trains_round_0_on_zero_cost():
+    stub, _, _ = run_mce_stub()
+    assert stub.events == ["set cost", "train 50", "pretrain", "reset networks",
+                           "train 100", "update", "set cost", "train 100", "update", "set cost"]
+    # warmup and round 0: zero cost; round 1: the learned one (stub cost 5).
+    assert stub.costs_seen_by_train == [0.0, 0.0, 5.0]
+    assert "train 50" not in run_mce_stub(warmup_steps=0)[0].events
+
+
+def test_run_mce_icrl_pretrains_on_warmup_episodes_then_the_expert():
+    stub, expert, _ = run_mce_stub()
+    assert len(stub.pretrain_data) == 2 * len(expert)            # 3 warmup + 3 expert
+    for warmup in stub.pretrain_data[:3]:
+        assert cells(warmup) == list(range(8))
+    # (P): only the warmup episodes are played with fresh statistics.
+    assert run_mce_stub()[0].fresh_flags[:24] == [False] * 24
+    flags = run_mce_stub(warmup_fresh_statistics=True)[0].fresh_flags
+    assert flags[:24] == [True] * 24 and not any(flags[24:])
+
+
+def test_run_mce_icrl_baert_pairing_shifts_the_nominal_steps():
+    ours = run_mce_stub()[0].update_nominal[0]
+    his = run_mce_stub(baert_pairing=True)[0].update_nominal[0]
+    assert [cells(t) for t in ours] == [list(range(8))] * 3            # cell the move was chosen in
+    assert [cells(t) for t in his] == [list(range(1, 8)) + [0]] * 3    # cell after; last = next reset
+    assert his[0][:, bgw.N_STATES:].argmax(1).tolist() == [RIGHT] * 8  # actions unchanged
+
+
+def test_run_mce_icrl_rows():
+    _, _, log = run_mce_stub()
+    assert [row["round"] for row in log] == [0, 1]
+    assert [row["timesteps"] for row in log] == [150, 250]             # warmup counted, as his
+    # Constrained eval env: RIGHT walks into (4, 0) on the 4th step, reward 0.
+    assert log[0]["true/reward"] == -3.0
+    # Each nominal episode visits cell 4 once and makes one move into it.
+    assert log[0]["true/state_violations"] == 3
+    assert np.isclose(log[0]["true/state_violation_rate"], 3 / 24)
+    assert np.isclose(log[0]["true/cost"], 3 / 24)
+    assert log[0]["true/expert_state_violations"] == 3          # the stub expert walks RIGHT too
+    assert log[0]["pretrain/last_epoch_loss"] == 1.0 and np.isnan(log[1]["pretrain/last_epoch_loss"])
+    assert log[0]["backward/cn_loss"] == -1.0 and log[0]["forward/ep_rew_mean"] == -8.0
+    assert set(log[0]) == set(log[1])                                  # same CSV columns

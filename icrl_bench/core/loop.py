@@ -75,6 +75,104 @@ def run_icrl(agent, envs, method, featurize, expert, make_nominal_env, make_eval
     return log
 
 
+@dataclass
+class MCEICRLLoopSettings:
+    """Baert's mce_icrl/train.py loop (commit 4ab36b7). Quirk settings default
+    to the intended behaviour (docs/decisions.md 2026-12-06, MCE-ICRL
+    design 4); his configs switch them on."""
+    n_rounds: int = 100                 # his n_iters
+    steps_per_round: int = 1_000_000    # his forward_timesteps
+    warmup_steps: int = 0               # his warmup_timesteps (0 = no warmup training)
+    n_eval_episodes: int = 10           # his evaluate_policy(n_eval_episodes=10)
+    # Quirk (H): store nominal steps as (observation after the step, action),
+    # an episode's last entry holding the next episode's reset observation,
+    # as his sampler; use with his-pairing expert piles (<env>_baert.pkl).
+    baert_pairing: bool = False
+    # Quirk (P): the warmup agent plays the pre-training episodes with fresh
+    # normalisation statistics (his sampling env is never synced first).
+    warmup_fresh_statistics: bool = False
+    seed: int = 0
+
+
+def baert_pairing(trajectories, final_reset_obs):
+    """His sampler's rows (methods.md §7 (H)): Step(obs after action t,
+    action t). Each episode's last row holds the next episode's first
+    observation; the last episode's, final_reset_obs (his vector env resets
+    once more). Rewards stay those of the actions."""
+    firsts = [t.steps[0].state for t in trajectories[1:]] + [final_reset_obs]
+    shifted = []
+    for trajectory, next_first in zip(trajectories, firsts):
+        steps = trajectory.steps
+        after = [step.state for step in steps[1:]] + [next_first]
+        shifted.append(Trajectory([Step(obs, step.action, step.reward)
+                                   for obs, step in zip(after, steps)]))
+    return shifted
+
+
+def run_mce_icrl(agent, envs, method, featurize, expert, make_nominal_env, make_eval_env,
+                 true_cost, settings=None, callback=None, forbidden_state=None):
+    """Baert's MCE-ICRL loop (docs/design.md; decisions.md 2026-12-06,
+    MCE-ICRL designs 2, 2b, 4): zero cost; warmup training; pre-train the
+    method's features on len(expert) warmup episodes + the expert's; fresh
+    agent networks (normaliser kept); then rounds of train -> sample
+    len(expert) nominal episodes -> method.update -> learned cost ->
+    evaluate. Round 0 trains on zero cost, as his (the learned cost is set
+    only after the first update). forbidden_state (optional, grading only):
+    count the nominal states that are real violations."""
+    s = settings or MCEICRLLoopSettings()
+    np.random.seed(s.seed)
+    envs.call("set_cost_fn", lambda obs, action: 0.0)
+    nominal_env, eval_env = make_nominal_env(), make_eval_env()
+    expert_features = [featurize(t) for t in expert]
+    if forbidden_state is not None:  # his expert_violations: the pile, counted once
+        expert_violations = sum(bool(forbidden_state(step.state)) for t in expert for step in t.steps)
+
+    def sample(policy, seed):
+        trajectories = rollout(nominal_env, policy, len(expert), seed)
+        if s.baert_pairing:
+            trajectories = baert_pairing(trajectories, nominal_env.reset()[0])
+        return trajectories
+
+    timesteps = 0
+    if s.warmup_steps > 0:
+        timesteps += agent.train(envs, s.warmup_steps)[-1]["steps"]
+    warmup = sample(lambda obs: agent.policy(obs, fresh_statistics=s.warmup_fresh_statistics),
+                    s.seed)
+    pretrain = method.pretrain([featurize(t) for t in warmup] + expert_features)
+    agent.reset_networks()
+
+    log = []
+    for round_ in range(s.n_rounds):
+        forward = agent.train(envs, s.steps_per_round)
+        timesteps += forward[-1]["steps"]
+        nominal = sample(agent.policy, None)
+        backward = method.update(expert_features, [featurize(t) for t in nominal])
+        envs.call("set_cost_fn", learned_cost_fn(featurize, method))
+
+        evaluation = rollout(eval_env, agent.policy, s.n_eval_episodes, s.seed if round_ == 0 else None)
+        reward_mean, reward_std = reward_stats(evaluation)
+        row = {
+            "round": round_,
+            "timesteps": timesteps,
+            "true/reward": reward_mean,
+            "true/reward_std": reward_std,
+            "true/cost": true_cost_rate(nominal, true_cost),
+        }
+        if forbidden_state is not None:
+            states = [step.state for t in nominal for step in t.steps]
+            count = sum(bool(forbidden_state(state)) for state in states)
+            row["true/state_violations"] = count
+            row["true/state_violation_rate"] = count / len(states)
+            row["true/expert_state_violations"] = expert_violations  # his expert_violations
+        row.update({k: (v if round_ == 0 else float("nan")) for k, v in pretrain.items()})
+        row.update({f"forward/{k}": v for k, v in forward[-1].items()})
+        row.update(backward)                              # already backward/*
+        log.append(row)
+        if callback is not None:
+            callback(row)
+    return log
+
+
 def training_episode_stats(episodes):
     """Means over finished training episodes (TrainingEpisodeMonitor's
     dicts) under train_episodes/*; NaN means if the list is empty."""

@@ -8,9 +8,10 @@ import inspect
 
 import yaml
 
-from icrl_bench.registry import (AGENTS, ENVS, FEATURIZERS, LOOPS, METHODS, METRIC_GRIDS,
-                                 TRUE_CONSTRAINTS, TRUE_COSTS,
-                                 check_method_fits_loop, check_metric_grid_fits,
+from icrl_bench.registry import (AGENTS, ENVS, FEATURIZERS, FORBIDDEN_STATES, LOOPS, METHODS,
+                                 METRIC_GRIDS, TRUE_CONSTRAINTS, TRUE_COSTS,
+                                 check_forbidden_state_fits, check_method_fits_loop,
+                                 check_metric_grid_fits,
                                  check_true_constraints_fit, check_true_cost_fits,
                                  tabular_model_for)
 
@@ -29,8 +30,9 @@ BLOCK_FEEDS = {
     "method": {"method"},
 }
 # metrics_grid: ICL's CMSE / NAD grid (docs/decisions.md 2026-11-08);
-# true_constraints: MLCI's grading list (2026-12-05, MLCI design 4).
-OPTIONAL_KEYS = {"metrics_grid", "true_constraints"}
+# true_constraints: MLCI's grading list (2026-12-05, MLCI design 4);
+# forbidden_state: is a sampled state a real violation (2026-12-06, MCE-ICRL).
+OPTIONAL_KEYS = {"metrics_grid", "true_constraints", "forbidden_state"}
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,7 @@ class Config:
     seed: int | None = None
     metrics_grid: Named | None = None  # only loops taking metric_grid (run_icl)
     true_constraints: Named | None = None  # only loops taking true_constraints (run_mlci)
+    forbidden_state: Named | None = None  # only loops taking forbidden_state (run_mce_icrl)
 
 
 def load_config(path, seed=None):
@@ -101,6 +104,7 @@ def parse_config(raw):
         seed=seed,
         metrics_grid=block("metrics_grid", METRIC_GRIDS),
         true_constraints=block("true_constraints", TRUE_CONSTRAINTS),
+        forbidden_state=block("forbidden_state", FORBIDDEN_STATES),
     )
     envs = [env for env in (config.nominal_env, config.eval_env) if env is not None]
     if config.featurizer is not None and config.featurizer.args:
@@ -127,6 +131,12 @@ def parse_config(raw):
                              f"against a constraint list")
         for env in envs:
             check_true_constraints_fit(config.true_constraints.name, env.name)
+    if config.forbidden_state is not None:  # arguments allowed, as true_cost's
+        if "forbidden_state" not in takes:
+            raise ValueError(f"forbidden_state: loop {config.loop.name!r} does not count "
+                             f"state violations")
+        for env in envs:
+            check_forbidden_state_fits(config.forbidden_state.name, env.name)
     return config
 
 
@@ -141,7 +151,8 @@ def save_config(config, path):
     # Config's order; blocks the loop doesn't use (None) are absent, not null.
     raw = {f.name: getattr(config, f.name) for f in fields(config)
            if getattr(config, f.name) is not None}
-    for key in ("nominal_env", "eval_env", "true_cost", "featurizer", "agent", "method", "loop"):
+    for key in ("nominal_env", "eval_env", "true_cost", "featurizer", "agent", "method", "loop",
+                "forbidden_state"):
         if key in raw:
             raw[key] = {"name": raw[key].name, **block(raw[key].args)}
     for key in ("metrics_grid", "true_constraints"):  # name only, no arguments

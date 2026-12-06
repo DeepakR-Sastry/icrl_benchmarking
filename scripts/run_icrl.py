@@ -59,11 +59,26 @@ MALIK_GAIL_NAMES = {
 # num_timesteps. ICL: Gaurav's icl.py logs to tensorboard, not wandb, so
 # ours keep our names and scripts/upload_gaurav_logs.py renames his to
 # ours (as upload_liu_logs.py); step = round (the final round's is n_rounds).
+# MCE-ICRL: Baert's mce_icrl/train.py logs one wandb row per iteration
+# (L356-386), so the same names give the same wandb panels (user,
+# docs/decisions.md 2026-12-06). Already his: true/reward, true/reward_std,
+# true/cost, timesteps, backward/cn_loss, backward/theta_min/max,
+# forward/approx_kl, clip_fraction, entropy_loss, value_loss (his SB3
+# train/* renamed forward/*, L379). Renamed here: the rest we share.
+BAERT_MCE_NAMES = {
+    "round": "iteration",
+    "true/state_violations": "nominal_violations",
+    "true/expert_state_violations": "expert_violations",
+    "forward/policy_loss": "forward/policy_gradient_loss",
+    "backward/encoder_lr": "learning_rate_phi_fm",
+}
+
 WANDB = {
     "icrl": (MALIK_ICRL_NAMES, "round"),
     "gacl": (MALIK_GAIL_NAMES, "timesteps"),
     "icl": ({}, "round"),
     "mlci": ({}, "iteration"),  # his code logs to no service; our names
+    "mce_icrl": (BAERT_MCE_NAMES, "round"),
 }
 
 

@@ -9,8 +9,8 @@ from pathlib import Path
 from icrl_bench.config import save_config
 from icrl_bench.core.vector_env import make_vector_env
 from icrl_bench.data.piles import load_pile
-from icrl_bench.registry import (AGENTS, ENVS, FEATURIZERS, LOOPS, METHODS, METRIC_GRIDS,
-                                 TRUE_CONSTRAINTS, TRUE_COSTS,
+from icrl_bench.registry import (AGENTS, ENVS, FEATURIZERS, FORBIDDEN_STATES, LOOPS, METHODS,
+                                 METRIC_GRIDS, TRUE_CONSTRAINTS, TRUE_COSTS,
                                  tabular_model_for)
 
 
@@ -83,6 +83,11 @@ def build(config):
     # that take true_constraints).
     if config.true_constraints is not None:
         boxes["true_constraints"] = TRUE_CONSTRAINTS[config.true_constraints.name][0]()
+    # Real state violations, grading only (config.py allows it only for loops
+    # that take forbidden_state); arguments as true_cost's.
+    if config.forbidden_state is not None:
+        rule, _ = FORBIDDEN_STATES[config.forbidden_state.name]
+        boxes["forbidden_state"] = partial(rule, **config.forbidden_state.args)
     return boxes
 
 

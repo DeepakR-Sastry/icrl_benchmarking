@@ -81,6 +81,14 @@ def true_cost(obs, action, wall_x=WALL_X):
     return float(obs[0] <= wall_x)
 
 
+def forbidden_state(obs, wall_x=WALL_X):
+    """Is this state past the wall? x < wall_x (strict), Baert's
+    get_number_of_violations (custom_envs/envs/{half_cheetah,ant}.py,
+    commit 4ab36b7). Grading only: counts real violations of sampled
+    states (docs/decisions.md 2026-12-06, "log real state violations")."""
+    return bool(obs[0] < wall_x)
+
+
 def metric_grid():
     """Gaurav's AntWall grid = his HalfCheetah one (his code lists both envs
     in one branch): x in -5, -4.9, ..., 5 from his expression

@@ -1,0 +1,52 @@
+# MCE-ICRL on Baert's gridworld, stochasticity 0.0: his README line
+#   python run.py mce_icrl --config_file mce_icrl/config/gridworld_stoch.json
+#     --stoch_rate 0.0 --ent_beta 0.00001
+# (commit 4ab36b7), his config line by line; every quirk of his code on
+# (docs/methods.md §7, docs/decisions.md 2026-12-06 design 4). Unset = his
+# values equal our defaults. Fig. 1 varies --stoch_rate 0.0 ... 0.5.
+nominal_env: {name: baert_grid_world, stoch_rate: 0.0}                     # train_env_id GW-v0
+eval_env: {name: baert_grid_world, constrained: true, stoch_rate: 0.0}     # eval_env_id CGW-v0
+# (R): his true cost always re-rolls the slip at 0.1 (its env never gets the run's stoch_rate).
+true_cost: {name: baert_grid_world, slip: 0.1, redraw: true}
+forbidden_state: {name: baert_grid_world}           # his nominal_violations
+featurizer: {name: baert_grid_world}                # his prepare_data: one-hot cell + action
+expert: expert_data/gw_baert.pkl                    # expert_rollouts 50; his pairing (H)
+n_envs: 5                                           # num_threads 5
+agent:
+  name: ppo                                         # his PPO(maximize_entropy=True)
+  learning_rate: 3.0e-5                             # learning_rate (anneal_learning_rate 1: constant)
+  n_steps: 2048
+  batch_size: 64
+  n_epochs: 10
+  gae_lambda: 0.9                                   # reward_gae_lambda
+  target_kl: 0.01
+  normalize_obs: true                               # dont_normalize_obs false
+  normalize_reward: false                           # (E): VecNormalizeAndAddCost never normalises
+  subtract_cost: true                               # VecNormalizeAndAddCost: reward - cost
+  entropy_reward_beta: 1.0e-5                       # --ent_beta 0.00001
+method:
+  name: mce_icrl
+  feature_dims: 64                                  # cn_feature_dims
+  hidden_sizes: [40, 40]                            # cn_layers
+  theta_init: 1.0                                   # cn_theta_initial_value
+  lambda_floor_bug: true                            # (C)
+  init_weights: expert_data/gw_baert_cn_init.npz    # bug (12)
+  batch_size: 64                                    # cn_batch_size
+  pretrain_epochs: 20                               # cn_phi_warmup_iters
+  pretrain_lr: 0.001                                # cn_lr_phi_rec
+  pretrain_lr_decay: 1.0                            # anneal_cn_lr_phi_rec_by_factor
+  pretrain_decay_horizon: 20                        # (G): = n_iters
+  backward_iters: 5
+  theta_lr: 0.0005                                  # cn_lr_theta
+  encoder_lr: 0.0005                                # cn_lr_phi_fm
+  encoder_lr_decay: 1.0                             # anneal_cn_lr_phi_fm_by_factor
+  truncate_to_shorter_pile: true                    # (B)
+loop:
+  name: mce_icrl
+  n_rounds: 20                                      # n_iters
+  steps_per_round: 50000                            # forward_timesteps
+  warmup_steps: 35000                               # warmup_timesteps
+  n_eval_episodes: 10                               # evaluate_policy(n_eval_episodes=10)
+  baert_pairing: true                               # (H)
+  warmup_fresh_statistics: true                     # (P)
+seed: 0

@@ -107,11 +107,13 @@ class Normalizer:
         self.reward_return = np.zeros(n_envs)
         self.reward_rms.update(self.reward_return)
 
-    def normalize_obs(self, obs):
+    def normalize_obs(self, obs, fresh=False):
+        """fresh=True: with never-updated statistics (mean 0, var 1), as an
+        unsynced copy of the normaliser would (Baert's quirk (P))."""
         if not self.normalize_obs_on:
             return obs
-        return np.clip((obs - self.obs_rms.mean) / np.sqrt(self.obs_rms.var + self.EPSILON),
-                       -self.CLIP, self.CLIP)
+        mean, var = (0.0, 1.0) if fresh else (self.obs_rms.mean, self.obs_rms.var)
+        return np.clip((obs - mean) / np.sqrt(var + self.EPSILON), -self.CLIP, self.CLIP)
 
     def unnormalize_obs(self, obs):
         if not self.normalize_obs_on:
@@ -130,7 +132,25 @@ class Normalizer:
         return obs, rewards
 
 
-def collect_rollout(net, normalizer, envs, obs, episode_starts, n_steps, gamma, gae_lambda):
+def step_costs(infos, n_envs):
+    """Each env copy's info["cost"] for this step. At an episode's last step
+    (same-step autoreset) it sits in infos["final_info"]. Copy of
+    ppo_lagrangian.step_costs, in float64: Baert subtracts his network's
+    float64 cost from the reward at that precision."""
+    costs = np.zeros(n_envs, dtype=np.float64)
+    found = np.zeros(n_envs, dtype=bool)
+    for source in (infos, infos.get("final_info", {})):
+        if "cost" in source:
+            mask = source["_cost"]
+            costs[mask] = source["cost"][mask]
+            found |= mask
+    if not found.all():
+        raise KeyError('info["cost"] missing: wrap each env copy in CostWrapper')
+    return costs
+
+
+def collect_rollout(net, normalizer, envs, obs, episode_starts, n_steps, gamma, gae_lambda,
+                    subtract_cost=False, entropy_reward_beta=0.0):
     device = next(net.parameters()).device
     action_space = envs.single_action_space
     rollout = {key: [] for key in
@@ -151,7 +171,11 @@ def collect_rollout(net, normalizer, envs, obs, episode_starts, n_steps, gamma, 
             env_actions = np.clip(actions, action_space.low, action_space.high)
         new_obs, rewards, terminated, truncated, infos = envs.step(env_actions)
         dones = np.logical_or(terminated, truncated)
+        if subtract_cost:  # Baert's VecNormalizeAndAddCost: before normalising
+            rewards = rewards - step_costs(infos, envs.num_envs)
         new_obs, rewards = normalizer.step(new_obs, rewards, dones)
+        if entropy_reward_beta:  # Baert's maximize_entropy: after the env wrappers
+            rewards = rewards - entropy_reward_beta * log_probs.cpu().numpy()
         final = infos.get("final_info", {})
         if "episode" in final:
             episode_returns.extend(final["episode"]["r"][final["_episode"]].tolist())
@@ -263,6 +287,10 @@ class PPOSettings:
     target_kl: float | None = None
     normalize_obs: bool = False
     normalize_reward: bool = False
+    # Baert's MCE-ICRL agent (docs/decisions.md 2026-12-06, MCE-ICRL design 1):
+    # reward - info["cost"] - entropy_reward_beta * log pi(a|s).
+    subtract_cost: bool = False
+    entropy_reward_beta: float = 0.0
     seed: int = 0
     device: str = "cpu"
 
@@ -271,13 +299,25 @@ class PPO:
 
     def __init__(self, observation_space, action_space, settings=None):
         self.settings = settings or PPOSettings()
+        self.observation_space = observation_space
         self.action_space = action_space
-        np.random.seed(self.settings.seed)
-        torch.manual_seed(self.settings.seed)
-        self.net = ActorCritic(observation_space, action_space).to(self.settings.device)
-        self.optimizer = torch.optim.Adam(self.net.parameters(), lr=self.settings.learning_rate, eps=1e-5)
+        self._build_networks()
         self.normalizer = Normalizer(observation_space.shape, self.settings.normalize_obs,
                                      self.settings.normalize_reward, self.settings.gamma)
+
+    def _build_networks(self):
+        np.random.seed(self.settings.seed)
+        torch.manual_seed(self.settings.seed)
+        self.net = ActorCritic(self.observation_space, self.action_space).to(self.settings.device)
+        self.optimizer = torch.optim.Adam(self.net.parameters(), lr=self.settings.learning_rate, eps=1e-5)
+
+    def reset_networks(self):
+        """A fresh agent that keeps the normaliser: re-seed and rebuild the
+        network and optimiser exactly as the constructor does. Baert's loop
+        builds a second agent with the same seed on the same normalising env
+        (docs/decisions.md 2026-12-06, MCE-ICRL design 2b); only
+        run_mce_icrl calls this."""
+        self._build_networks()
 
     def train(self, envs, total_steps, callback=None, reward_hook=None):
         s = self.settings
@@ -292,7 +332,8 @@ class PPO:
         steps = 0
         while steps < total_steps:
             rollout, obs, episode_starts = collect_rollout(
-                self.net, self.normalizer, envs, obs, episode_starts, s.n_steps, s.gamma, s.gae_lambda)
+                self.net, self.normalizer, envs, obs, episode_starts, s.n_steps, s.gamma, s.gae_lambda,
+                s.subtract_cost, s.entropy_reward_beta)
             steps += s.n_steps * envs.num_envs
             if reward_hook is not None:
                 apply_reward_hook(rollout, reward_hook, self.normalizer, s.gamma, s.gae_lambda)
@@ -306,8 +347,11 @@ class PPO:
                 callback(log[-1])
         return log
 
-    def policy(self, obs):
-        obs = self.normalizer.normalize_obs(obs)
+    def policy(self, obs, fresh_statistics=False):
+        """fresh_statistics=True: normalise obs with mean 0 / var 1 instead of
+        the running statistics (Baert's quirk (P): his warmup episodes are
+        played in an env whose normaliser was never synced)."""
+        obs = self.normalizer.normalize_obs(obs, fresh=fresh_statistics)
         with torch.no_grad():
             obs_tensor = torch.as_tensor(obs, device=self.settings.device).unsqueeze(0)
             action = self.net.distribution(obs_tensor).sample()[0].cpu().numpy()
