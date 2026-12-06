@@ -8,7 +8,8 @@ from icrl_bench.agents.icl_ppo_policy import ICLPPOPolicy
 from icrl_bench.core.rollout import rollout
 from icrl_bench.core.types import Step, Trajectory
 from icrl_bench.eval.icl_metrics import accrual, cmse, nad
-from icrl_bench.eval.stage2 import feasible_reward_stats, reward_stats, true_cost_rate
+from icrl_bench.eval.stage2 import (feasible_reward_stats, reward_stats, trajectory_cost_rate,
+                                    true_cost_rate)
 from icrl_bench.methods import mlci
 
 
@@ -157,6 +158,8 @@ def run_mce_icrl(agent, envs, method, featurize, expert, make_nominal_env, make_
             "true/reward": reward_mean,
             "true/reward_std": reward_std,
             "true/cost": true_cost_rate(nominal, true_cost),
+            # The paper's Fig. 1 rate, on the evaluation episodes.
+            "true/violation_rate": trajectory_cost_rate(evaluation, true_cost),
         }
         if forbidden_state is not None:
             states = [step.state for t in nominal for step in t.steps]

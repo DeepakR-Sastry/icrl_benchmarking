@@ -15,6 +15,20 @@ def true_cost_rate(trajectories, true_cost):
     return float(np.mean(costs))
 
 
+def trajectory_cost_rate(trajectories, true_cost):
+    """Baert et al.'s "constraint violation rate" (arXiv 2305.02857v1, §4,
+    Fig. 1): per trajectory, the fraction of its steps that violate (true
+    cost per step, averaged over its steps), then the mean over
+    trajectories. Unlike true_cost_rate, every trajectory weighs the same,
+    however long. In an env that ends an episode at its first violation
+    (his CGW-v0), a violating trajectory scores 1 / its length. A step is
+    judged by true_cost(state, action), his convention; his code never
+    computes this number (docs/decisions.md 2026-12-06)."""
+    rates = [np.mean([true_cost(step.state, step.action) for step in t.steps])
+             for t in trajectories]
+    return float(np.mean(rates))
+
+
 def reward_stats(trajectories):
     """Mean and standard deviation (np.std, as SB3's evaluate_policy) of the
     episode rewards. Malik's true/reward and true/reward_std: 10 episodes

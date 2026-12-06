@@ -1,7 +1,8 @@
 import numpy as np
 
 from icrl_bench.core.types import Step, Trajectory
-from icrl_bench.eval.stage2 import feasible_reward_stats, liu_first_violation, true_cost_rate
+from icrl_bench.eval.stage2 import (feasible_reward_stats, liu_first_violation,
+                                    trajectory_cost_rate, true_cost_rate)
 
 
 def negative_is_unsafe(obs, action):
@@ -46,3 +47,11 @@ def test_true_cost_rate_is_per_step_over_all_trajectories():
     t1 = trajectory([1, -1, -2, 3], [0] * 4)                  # 2 of 4 steps
     t2 = trajectory([1, 1], [0] * 2)                          # 0 of 2
     assert np.isclose(true_cost_rate([t1, t2], negative_is_unsafe), 2 / 6)
+
+
+def test_trajectory_cost_rate_weighs_every_trajectory_the_same():
+    t1 = trajectory([1, -1, -2, 3], [0] * 4)                  # 2 of 4 steps: 0.5
+    t2 = trajectory([1, 1], [0] * 2)                          # 0 of 2: 0
+    assert np.isclose(trajectory_cost_rate([t1, t2], negative_is_unsafe), 0.25)
+    # The per-step rate over all steps differs (2 / 6): long trajectories weigh more.
+    assert not np.isclose(true_cost_rate([t1, t2], negative_is_unsafe), 0.25)

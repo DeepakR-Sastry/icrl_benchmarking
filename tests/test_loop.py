@@ -581,6 +581,8 @@ def test_run_mce_icrl_rows():
     assert log[0]["true/state_violations"] == 3
     assert np.isclose(log[0]["true/state_violation_rate"], 3 / 24)
     assert np.isclose(log[0]["true/cost"], 3 / 24)
+    # Eval episodes end on their 4th step, the move into (4, 0): 1 / 4 each.
+    assert np.isclose(log[0]["true/violation_rate"], 1 / 4)
     assert log[0]["true/expert_state_violations"] == 3          # the stub expert walks RIGHT too
     assert log[0]["pretrain/last_epoch_loss"] == 1.0 and np.isnan(log[1]["pretrain/last_epoch_loss"])
     assert log[0]["backward/cn_loss"] == -1.0 and log[0]["forward/ep_rew_mean"] == -8.0
